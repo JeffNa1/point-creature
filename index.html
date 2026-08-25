@@ -1,0 +1,1440 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Point Motion · Creature</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.11.3/p5.min.js"></script>
+  <script>p5.disableFriendlyErrors = true;</script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-deep: #000;
+      --text: #eefaff;
+      --muted: #9cb6c6;
+      --cyan: #8ce7ff;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #fff; }
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      font-family: Consolas, "SFMono-Regular", "Courier New", monospace;
+    }
+    main {
+      position: relative;
+      width: min(90vmin, 760px);
+      aspect-ratio: 1;
+    }
+    canvas {
+      display: block;
+      width: 100% !important;
+      height: 100% !important;
+      border: 2px solid #fff;
+      outline: 1px solid rgba(0,0,0,.12);
+      box-shadow: 0 14px 42px rgba(0,0,0,.12);
+      image-rendering: auto;
+      position: relative;
+      z-index: 1;
+    }
+    #bloodOverlay,
+    #spikeBloodOverlay {
+      position: absolute;
+      top: calc(2px - 5%);
+      left: calc(2px - 5%);
+      width: calc(100% - 4px + 10%) !important;
+      height: calc(100% - 4px + 10%) !important;
+      border: none;
+      outline: none;
+      box-shadow: none;
+      z-index: 2;
+      pointer-events: none;
+    }
+    #bloodOverlay { z-index: 2; }
+    #spikeBloodOverlay { z-index: 2; }
+    .caption {
+      position: absolute;
+      left: 0;
+      top: calc(100% + 10px);
+      bottom: auto;
+      width: 100%;
+      color: rgba(0,0,0,.72);
+      font: 500 10px/1 Consolas, "Courier New", monospace;
+      letter-spacing: .08em;
+      text-align: center;
+      white-space: nowrap;
+      text-transform: uppercase;
+      pointer-events: none;
+      user-select: none;
+      z-index: 3;
+    }
+    .caption b { color: rgba(0,0,0,.95); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <main>
+    <canvas id="bloodOverlay"></canvas>
+    <canvas id="spikeBloodOverlay"></canvas>
+    <div class="caption"><b>point creature</b> · click to control / click again to release · space pause · r reset · s save</div>
+  </main>
+
+  <script>
+    // Zombie Defense re-sprite of the supplied point-motion equation.
+    // The motion stays the same; the shell now speaks Bunker Command.
+    const W = 400;
+    const C = {
+      bg: [0, 0, 0],
+      surface: [4, 10, 14],
+      line: [32, 70, 86],
+      text: [238, 250, 255],
+      white: [255, 255, 255],
+      muted: [156, 182, 198],
+      dim: [92, 120, 135],
+      cyan: [140, 231, 255],
+      blue: [91, 177, 255],
+      gold: [230, 246, 255],
+      red: [185, 224, 235],
+      green: [172, 235, 247],
+      bloodDark: [72, 7, 15],
+      blood: [190, 22, 34],
+      bloodHot: [255, 74, 62],
+    };
+
+    let t = 0;
+    let paused = false;
+    let ambient = [];
+    let pointerX = 200;
+    let pointerY = 205;
+    let pointerTargetX = 200;
+    let pointerTargetY = 205;
+    let pointerInside = false;
+    let controlHeld = false;
+    let canvasElement = null;
+    let headingX = 1;
+    let headingY = 0;
+    let movementEnergy = 0;
+    let controlBlend = 0;
+    let pointerVelocityX = 0;
+    let pointerVelocityY = 0;
+    let headVelocityX = 0;
+    let headVelocityY = 0;
+    let previousTargetX = 200;
+    let previousTargetY = 205;
+    let screenShake = 0;
+    let sceneShakeX = 0;
+    let sceneShakeY = 0;
+    let impactPunchX = 0;
+    let impactPunchY = 0;
+    let impactFlash = 0;
+    let lastBorderImpact = -Infinity;
+    let borderContact = false;
+    let bloodResetLock = false;
+    let bloodOverlayElement = null;
+    let spikeBloodOverlayElement = null;
+    let audioContext = null;
+    let audioNoiseBuffer = null;
+    let lastWallImpactSound = -Infinity;
+    let lastBloodSplashSound = -Infinity;
+    let lastSlimyWallSound = -Infinity;
+    let lastSlimySpikeSound = -Infinity;
+    let slimyAudioTemplate = null;
+    let slimyAudioFailed = false;
+    let lastSlimyAudioKind = '';
+    const SLIMY_AUDIO_URL = 'Sound%20Library%20ZD/Slimy_blood_wet_soun_%233-1787569804842.mp3';
+    const impactSparks = [];
+    const impactBursts = [];
+
+    const EDGE_MARGIN = 3;
+    const BORDER_HIT = 6;
+    const HEAD_MAX_SPEED = 48;
+    const HEAD_ACCELERATION = .52;
+    const HEAD_POSITION_GAIN = .38;
+    const HEAD_INPUT_GAIN = .38;
+    const HEAD_WALL_DRIVE = .88;
+    const MAX_BODY_STRETCH = 280;
+    const BODY_NODE_COUNT = 24;
+    const BODY_NODE_SPRING = 0.28;
+    const BODY_NODE_VELOCITY_RESPONSE = 0.38;
+    const BODY_REST_DRIVE = 0.018;
+    const bodyNodeX = new Float32Array(BODY_NODE_COUNT);
+    const bodyNodeY = new Float32Array(BODY_NODE_COUNT);
+    const bodyNodeVelocityX = new Float32Array(BODY_NODE_COUNT);
+    const bodyNodeVelocityY = new Float32Array(BODY_NODE_COUNT);
+    const bodyRestX = new Float32Array(BODY_NODE_COUNT);
+    const bodyRestY = new Float32Array(BODY_NODE_COUNT);
+    let bodyNodeReady = false;
+    const SPIKE_SPACING = 20;
+    const SPIKE_HEIGHT = 18;
+    const SPIKE_HALF_WIDTH = 8;
+    const SPIKE_BASE_Y = W - .5;
+    const SPIKE_TIP_Y = W - SPIKE_HEIGHT;
+    const SPIKE_COUNT = Math.ceil(W / SPIKE_SPACING);
+    const SPIKE_BLEED_COOLDOWN = 85;
+    const STAIN_MARGIN = 20;
+    const OVERLAY_SIZE = W + STAIN_MARGIN * 2;
+    const MAX_BLOOD_DROPS = 180;
+    const STAIN_STYLE = {
+      halo: 'rgba(64,5,13,.6)',
+      body: 'rgba(146,15,27,.88)',
+      core: 'rgba(190,22,34,.9)',
+      hot: 'rgba(255,74,62,.42)',
+    };
+    let stainCtx = null;
+    let spikeStainCtx = null;
+    let activeStainCtx = null;
+    const bloodDrops = [];
+    const POINT_COUNT = 10000;
+    const GLOW_COUNT = 2600;
+    const pointBufferX = new Float32Array(POINT_COUNT);
+    const pointBufferY = new Float32Array(POINT_COUNT);
+    const previousPointBufferX = new Float32Array(POINT_COUNT);
+    const previousPointBufferY = new Float32Array(POINT_COUNT);
+    const spikeLastBleed = new Float64Array(SPIKE_COUNT);
+    let spikeBufferReady = false;
+    const headPoseScratch = {};
+    const bodyPoseScratch = {};
+    const bodyRestPoseScratch = {};
+    const displacementScratch = {};
+
+    function setup() {
+      const canvas = createCanvas(W, W);
+      canvas.parent(document.querySelector('main'));
+      canvasElement = canvas.elt;
+      const overlay = document.getElementById('bloodOverlay');
+      bloodOverlayElement = overlay;
+      overlay.width = OVERLAY_SIZE;
+      overlay.height = OVERLAY_SIZE;
+      stainCtx = overlay.getContext('2d');
+      const spikeOverlay = document.getElementById('spikeBloodOverlay');
+      spikeBloodOverlayElement = spikeOverlay;
+      spikeOverlay.width = OVERLAY_SIZE;
+      spikeOverlay.height = OVERLAY_SIZE;
+      spikeStainCtx = spikeOverlay.getContext('2d');
+      window.addEventListener('pointermove', handleGlobalPointerMove, { passive: true });
+      pixelDensity(1);
+      strokeWeight(1);
+      noFill();
+      randomSeed(90209);
+      for (let i = 0; i < 36; i++) {
+        ambient.push({
+          x: random(24, 376),
+          y: random(34, 370),
+          r: random(.45, 1.25),
+          phase: random(TWO_PI),
+          hue: i % 5 === 0 ? 'gold' : (i % 7 === 0 ? 'red' : 'cyan'),
+        });
+      }
+      spikeLastBleed.fill(-Infinity);
+      window.__MOTION_READY = true;
+    }
+
+    function ensureAudio() {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return null;
+      if (!audioContext) {
+        try {
+          audioContext = new AudioCtor();
+          audioNoiseBuffer = audioContext.createBuffer(
+            1,
+            audioContext.sampleRate,
+            audioContext.sampleRate
+          );
+          const channel = audioNoiseBuffer.getChannelData(0);
+          for (let i = 0; i < channel.length; i++) {
+            channel[i] = Math.random() * 2 - 1;
+          }
+        } catch (error) {
+          audioContext = null;
+          audioNoiseBuffer = null;
+          return null;
+        }
+      }
+      if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+      ensureSlimyAudio();
+      return audioContext;
+    }
+
+    function ensureSlimyAudio() {
+      if (slimyAudioTemplate || slimyAudioFailed) return slimyAudioTemplate;
+      try {
+        const audio = new Audio(SLIMY_AUDIO_URL);
+        audio.preload = 'auto';
+        audio.addEventListener('error', () => {
+          slimyAudioFailed = true;
+        }, { once: true });
+        audio.load();
+        slimyAudioTemplate = audio;
+      } catch (error) {
+        slimyAudioFailed = true;
+      }
+      return slimyAudioTemplate;
+    }
+
+    function playWallImpactSound(impactSpeed) {
+      const ctx = ensureAudio();
+      if (!ctx || !audioNoiseBuffer) return;
+      const now = ctx.currentTime;
+      if (now - lastWallImpactSound < .07) return;
+      lastWallImpactSound = now;
+      const strength = constrain(impactSpeed / 42, .45, 2.4);
+
+      const thud = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(128 + strength * 24, now);
+      thud.frequency.exponentialRampToValueAtTime(48, now + .18);
+      thudGain.gain.setValueAtTime(.0001, now);
+      thudGain.gain.exponentialRampToValueAtTime(.24 * strength, now + .008);
+      thudGain.gain.exponentialRampToValueAtTime(.0001, now + .2);
+      thud.connect(thudGain).connect(ctx.destination);
+      thud.start(now);
+      thud.stop(now + .21);
+
+      const noise = ctx.createBufferSource();
+      const filter = ctx.createBiquadFilter();
+      const noiseGain = ctx.createGain();
+      noise.buffer = audioNoiseBuffer;
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(820 + strength * 180, now);
+      filter.Q.setValueAtTime(.65, now);
+      noiseGain.gain.setValueAtTime(.0001, now);
+      noiseGain.gain.exponentialRampToValueAtTime(.12 * strength, now + .004);
+      noiseGain.gain.exponentialRampToValueAtTime(.0001, now + .075);
+      noise.connect(filter).connect(noiseGain).connect(ctx.destination);
+      noise.start(now, 0, .09);
+    }
+
+    function playBloodSplashSound(power, count) {
+      const ctx = ensureAudio();
+      if (!ctx || !audioNoiseBuffer) return;
+      const now = ctx.currentTime;
+      if (now - lastBloodSplashSound < .045) return;
+      lastBloodSplashSound = now;
+      const strength = constrain(power * (.75 + count * .025), .35, 1.8);
+
+      const noise = ctx.createBufferSource();
+      const filter = ctx.createBiquadFilter();
+      const noiseGain = ctx.createGain();
+      noise.buffer = audioNoiseBuffer;
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(900 + strength * 420, now);
+      filter.Q.setValueAtTime(.8, now);
+      noiseGain.gain.setValueAtTime(.0001, now);
+      noiseGain.gain.exponentialRampToValueAtTime(.16 * strength, now + .006);
+      noiseGain.gain.exponentialRampToValueAtTime(.0001, now + .13);
+      noise.connect(filter).connect(noiseGain).connect(ctx.destination);
+      noise.start(now, .08, .15);
+
+      const pop = ctx.createOscillator();
+      const popGain = ctx.createGain();
+      pop.type = 'triangle';
+      pop.frequency.setValueAtTime(210 + strength * 70, now);
+      pop.frequency.exponentialRampToValueAtTime(82, now + .11);
+      popGain.gain.setValueAtTime(.0001, now);
+      popGain.gain.exponentialRampToValueAtTime(.055 * strength, now + .004);
+      popGain.gain.exponentialRampToValueAtTime(.0001, now + .12);
+      pop.connect(popGain).connect(ctx.destination);
+      pop.start(now);
+      pop.stop(now + .13);
+    }
+
+    function playProceduralSlimyContactSound(kind, strength, ignoreThrottle = false) {
+      const ctx = ensureAudio();
+      if (!ctx || !audioNoiseBuffer) return;
+      const now = ctx.currentTime;
+      const isSpike = kind === 'spike';
+      const minimumGap = isSpike ? .055 : .085;
+      const lastTime = isSpike ? lastSlimySpikeSound : lastSlimyWallSound;
+      if (!ignoreThrottle && now - lastTime < minimumGap) return;
+      if (!ignoreThrottle) {
+        if (isSpike) lastSlimySpikeSound = now;
+        else lastSlimyWallSound = now;
+      }
+
+      const wetness = constrain(strength, .35, 2.4);
+      const duration = isSpike ? .18 : .27;
+      const startFrequency = (isSpike ? 240 : 185) + wetness * 28;
+      const endFrequency = isSpike ? 58 : 48;
+
+      const squelch = ctx.createOscillator();
+      const squelchFilter = ctx.createBiquadFilter();
+      const squelchGain = ctx.createGain();
+      squelch.type = 'sawtooth';
+      squelch.frequency.setValueAtTime(startFrequency, now);
+      squelch.frequency.exponentialRampToValueAtTime(endFrequency, now + duration);
+      squelchFilter.type = 'lowpass';
+      squelchFilter.frequency.setValueAtTime(isSpike ? 760 : 520, now);
+      squelchFilter.frequency.exponentialRampToValueAtTime(180, now + duration);
+      squelchFilter.Q.setValueAtTime(isSpike ? 2.2 : 2.8, now);
+      squelchGain.gain.setValueAtTime(.0001, now);
+      squelchGain.gain.exponentialRampToValueAtTime(.075 * wetness, now + .009);
+      squelchGain.gain.exponentialRampToValueAtTime(.0001, now + duration);
+      squelch.connect(squelchFilter).connect(squelchGain).connect(ctx.destination);
+      squelch.start(now);
+      squelch.stop(now + duration + .015);
+
+      const wobble = ctx.createOscillator();
+      const wobbleGain = ctx.createGain();
+      wobble.type = 'triangle';
+      wobble.frequency.setValueAtTime(isSpike ? 94 : 72, now);
+      wobble.frequency.linearRampToValueAtTime(132 + wetness * 18, now + duration * .22);
+      wobble.frequency.exponentialRampToValueAtTime(42, now + duration);
+      wobbleGain.gain.setValueAtTime(.0001, now);
+      wobbleGain.gain.exponentialRampToValueAtTime(.045 * wetness, now + .012);
+      wobbleGain.gain.exponentialRampToValueAtTime(.0001, now + duration);
+      wobble.connect(wobbleGain).connect(ctx.destination);
+      wobble.start(now);
+      wobble.stop(now + duration + .015);
+
+      const wetNoise = ctx.createBufferSource();
+      const wetFilter = ctx.createBiquadFilter();
+      const wetGain = ctx.createGain();
+      wetNoise.buffer = audioNoiseBuffer;
+      wetFilter.type = 'bandpass';
+      wetFilter.frequency.setValueAtTime(isSpike ? 680 : 430, now);
+      wetFilter.frequency.exponentialRampToValueAtTime(180, now + duration);
+      wetFilter.Q.setValueAtTime(isSpike ? 1.1 : 1.45, now);
+      wetGain.gain.setValueAtTime(.0001, now);
+      wetGain.gain.exponentialRampToValueAtTime(.065 * wetness, now + .006);
+      wetGain.gain.exponentialRampToValueAtTime(.0001, now + duration * .72);
+      wetNoise.connect(wetFilter).connect(wetGain).connect(ctx.destination);
+      wetNoise.start(now, isSpike ? .12 : .04, duration);
+    }
+
+    function playSlimyContactSound(kind, strength) {
+      const ctx = ensureAudio();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const isSpike = kind === 'spike';
+      const minimumGap = isSpike ? .055 : .085;
+      const lastTime = isSpike ? lastSlimySpikeSound : lastSlimyWallSound;
+      if (now - lastTime < minimumGap) return;
+      if (isSpike) lastSlimySpikeSound = now;
+      else lastSlimyWallSound = now;
+      lastSlimyAudioKind = kind;
+
+      const sample = ensureSlimyAudio();
+      if (!sample || slimyAudioFailed) {
+        playProceduralSlimyContactSound(kind, strength, true);
+        return;
+      }
+
+      const clip = sample.cloneNode(true);
+      clip.preload = 'auto';
+      clip.volume = constrain(
+        (isSpike ? .44 : .52) * (.82 + constrain(strength, .35, 2.4) * .1),
+        .16,
+        .72
+      );
+      clip.playbackRate = isSpike
+        ? 1.28 + constrain(strength, .35, 2.4) * .06
+        : 1.08 + constrain(strength, .35, 2.4) * .04;
+      clip.currentTime = 0;
+      clip.addEventListener('ended', () => {
+        clip.pause();
+        clip.removeAttribute('src');
+        clip.load();
+      }, { once: true });
+      const playback = clip.play();
+      if (playback && typeof playback.catch === 'function') {
+        playback.catch(() => playProceduralSlimyContactSound(kind, strength, true));
+      }
+    }
+
+    function applySceneShakeToOverlay(offsetX, offsetY) {
+      if (!spikeBloodOverlayElement || !canvasElement) return;
+      const rect = canvasElement.getBoundingClientRect();
+      const scaleX = rect.width / W;
+      const scaleY = rect.height / W;
+      if (bloodOverlayElement) bloodOverlayElement.style.transform = 'translate(0px, 0px)';
+      spikeBloodOverlayElement.style.transform = `translate(${(offsetX * scaleX).toFixed(2)}px, ${(offsetY * scaleY).toFixed(2)}px)`;
+    }
+
+    function updatePointer() {
+      if (!controlHeld) {
+        pointerVelocityX = 0;
+        pointerVelocityY = 0;
+        headVelocityX = 0;
+        headVelocityY = 0;
+        previousTargetX = pointerTargetX;
+        previousTargetY = pointerTargetY;
+        movementEnergy = lerp(movementEnergy, 0, .28);
+        controlBlend = lerp(controlBlend, 0, .16);
+        borderContact = false;
+        return;
+      }
+
+      const targetX = constrain(pointerTargetX, EDGE_MARGIN, W - EDGE_MARGIN);
+      const targetY = constrain(pointerTargetY, EDGE_MARGIN, W - EDGE_MARGIN);
+      const targetDeltaX = pointerTargetX - previousTargetX;
+      const targetDeltaY = pointerTargetY - previousTargetY;
+      previousTargetX = pointerTargetX;
+      previousTargetY = pointerTargetY;
+
+      let desiredX = (targetX - pointerX) * HEAD_POSITION_GAIN
+        + targetDeltaX * HEAD_INPUT_GAIN;
+      let desiredY = (targetY - pointerY) * HEAD_POSITION_GAIN
+        + targetDeltaY * HEAD_INPUT_GAIN;
+      if (pointerTargetX < EDGE_MARGIN && headVelocityX < 0) {
+        desiredX = Math.min(desiredX, -HEAD_MAX_SPEED * HEAD_WALL_DRIVE);
+      } else if (pointerTargetX > W - EDGE_MARGIN && headVelocityX > 0) {
+        desiredX = Math.max(desiredX, HEAD_MAX_SPEED * HEAD_WALL_DRIVE);
+      }
+      if (pointerTargetY < EDGE_MARGIN && headVelocityY < 0) {
+        desiredY = Math.min(desiredY, -HEAD_MAX_SPEED * HEAD_WALL_DRIVE);
+      } else if (pointerTargetY > W - EDGE_MARGIN && headVelocityY > 0) {
+        desiredY = Math.max(desiredY, HEAD_MAX_SPEED * HEAD_WALL_DRIVE);
+      }
+      const desiredLength = Math.hypot(desiredX, desiredY);
+      const desiredScale = desiredLength > HEAD_MAX_SPEED
+        ? HEAD_MAX_SPEED / desiredLength
+        : 1;
+      const desiredVelocityX = desiredX * desiredScale;
+      const desiredVelocityY = desiredY * desiredScale;
+      headVelocityX = lerp(headVelocityX, desiredVelocityX, HEAD_ACCELERATION);
+      headVelocityY = lerp(headVelocityY, desiredVelocityY, HEAD_ACCELERATION);
+
+      const incomingVelocityX = headVelocityX;
+      const incomingVelocityY = headVelocityY;
+      const previousX = pointerX;
+      const previousY = pointerY;
+      pointerX += incomingVelocityX;
+      pointerY += incomingVelocityY;
+      const impact = resolveBorderCollision(incomingVelocityX, incomingVelocityY);
+      pointerVelocityX = pointerX - previousX;
+      pointerVelocityY = pointerY - previousY;
+      if (impact) {
+        const normalSpeed = incomingVelocityX * impact.normalX
+          + incomingVelocityY * impact.normalY;
+        const rebound = Math.min(2, impact.speed * .04);
+        headVelocityX = incomingVelocityX - normalSpeed * impact.normalX
+          + rebound * impact.normalX;
+        headVelocityY = incomingVelocityY - normalSpeed * impact.normalY
+          + rebound * impact.normalY;
+        if (!borderContact) {
+          borderContact = true;
+          if (!bloodResetLock) {
+            spawnBorderImpact(impact.x, impact.y, impact.normalX, impact.normalY, impact.speed);
+          }
+        }
+      } else if (pointerX > BORDER_HIT && pointerX < W - BORDER_HIT
+        && pointerY > BORDER_HIT && pointerY < W - BORDER_HIT) {
+        borderContact = false;
+        bloodResetLock = false;
+      }
+
+      const speed = mag(pointerVelocityX, pointerVelocityY);
+      movementEnergy = lerp(movementEnergy, constrain(speed / 6, 0, 1), .42);
+      controlBlend = lerp(controlBlend, 1, .38);
+      if (speed > .05) {
+        headingX = lerp(headingX, pointerVelocityX / speed, .48);
+        headingY = lerp(headingY, pointerVelocityY / speed, .48);
+        const headingLength = mag(headingX, headingY) || 1;
+        headingX /= headingLength;
+        headingY /= headingLength;
+      }
+    }
+
+    function updateBodyRestPose() {
+      for (let i = 0; i < BODY_NODE_COUNT; i++) {
+        const bodyU = i / (BODY_NODE_COUNT - 1);
+        const y = 40 * (1 - bodyU);
+        motionPositionInto(y, bodyRestPoseScratch);
+        bodyRestX[i] = bodyRestPoseScratch.x;
+        bodyRestY[i] = bodyRestPoseScratch.y;
+      }
+    }
+
+    function seedBodyPhysics() {
+      updateBodyRestPose();
+      const headRestX = bodyRestX[0];
+      const headRestY = bodyRestY[0];
+      for (let i = 0; i < BODY_NODE_COUNT; i++) {
+        bodyNodeX[i] = pointerX + bodyRestX[i] - headRestX;
+        bodyNodeY[i] = pointerY + bodyRestY[i] - headRestY;
+        bodyNodeVelocityX[i] = 0;
+        bodyNodeVelocityY[i] = 0;
+      }
+      bodyNodeReady = true;
+    }
+
+    function updateBodyPhysics() {
+      if (!controlHeld) {
+        bodyNodeReady = false;
+        return;
+      }
+      if (!bodyNodeReady) seedBodyPhysics();
+      updateBodyRestPose();
+      bodyNodeX[0] = pointerX;
+      bodyNodeY[0] = pointerY;
+      bodyNodeVelocityX[0] = pointerVelocityX;
+      bodyNodeVelocityY[0] = pointerVelocityY;
+      for (let i = 1; i < BODY_NODE_COUNT; i++) {
+        const restDX = bodyRestX[i] - bodyRestX[i - 1];
+        const restDY = bodyRestY[i] - bodyRestY[i - 1];
+        const targetX = bodyNodeX[i - 1] + restDX;
+        const targetY = bodyNodeY[i - 1] + restDY;
+        const restTargetX = pointerX + bodyRestX[i] - bodyRestX[0];
+        const restTargetY = pointerY + bodyRestY[i] - bodyRestY[0];
+        const desiredVelocityX = (targetX - bodyNodeX[i]) * BODY_NODE_SPRING
+          + (restTargetX - bodyNodeX[i]) * BODY_REST_DRIVE;
+        const desiredVelocityY = (targetY - bodyNodeY[i]) * BODY_NODE_SPRING
+          + (restTargetY - bodyNodeY[i]) * BODY_REST_DRIVE;
+        bodyNodeVelocityX[i] += (desiredVelocityX - bodyNodeVelocityX[i])
+          * BODY_NODE_VELOCITY_RESPONSE;
+        bodyNodeVelocityY[i] += (desiredVelocityY - bodyNodeVelocityY[i])
+          * BODY_NODE_VELOCITY_RESPONSE;
+        bodyNodeX[i] += bodyNodeVelocityX[i];
+        bodyNodeY[i] += bodyNodeVelocityY[i];
+        const dx = bodyNodeX[i] - bodyNodeX[0];
+        const dy = bodyNodeY[i] - bodyNodeY[0];
+        const distance = Math.hypot(dx, dy);
+        if (distance > MAX_BODY_STRETCH) {
+          const scale = MAX_BODY_STRETCH / distance;
+          bodyNodeX[i] = bodyNodeX[0] + dx * scale;
+          bodyNodeY[i] = bodyNodeY[0] + dy * scale;
+        }
+      }
+    }
+
+    function sampleBodyDisplacementInto(bodyU, out) {
+      const scaled = Math.max(0, Math.min(1, bodyU)) * (BODY_NODE_COUNT - 1);
+      const a = Math.floor(scaled);
+      const b = Math.min(a + 1, BODY_NODE_COUNT - 1);
+      const f = scaled - a;
+      const displacementAX = bodyNodeX[a] - bodyRestX[a];
+      const displacementAY = bodyNodeY[a] - bodyRestY[a];
+      const displacementBX = bodyNodeX[b] - bodyRestX[b];
+      const displacementBY = bodyNodeY[b] - bodyRestY[b];
+      out.x = displacementAX + (displacementBX - displacementAX) * f;
+      out.y = displacementAY + (displacementBY - displacementAY) * f;
+    }
+
+    function sampleBodyDisplacement(bodyU) {
+      const out = {};
+      sampleBodyDisplacementInto(bodyU, out);
+      return out;
+    }
+
+    function rgba(rgb, alpha) {
+      return [rgb[0], rgb[1], rgb[2], alpha];
+    }
+
+    function panelRect(x, y, w, h) {
+      stroke(...rgba(C.line, 210));
+      strokeWeight(1);
+      noFill();
+      rect(x + .5, y + .5, w - 1, h - 1);
+      stroke(...rgba(C.text, 18));
+      line(x + 1, y + 1, x + w - 1, y + 1);
+    }
+
+    function drawTelemetry() {
+      panelRect(18, 28, 364, 346);
+      panelRect(24, 48, 352, 300);
+
+      textFont('Consolas');
+      textSize(8);
+      textStyle(BOLD);
+      textAlign(LEFT, CENTER);
+      fill(...C.muted);
+      noStroke();
+      text('LIVE TACTICAL FEED', 24, 37);
+      fill(...C.green);
+      textAlign(RIGHT, CENTER);
+      text('● PERIMETER LIVE', 376, 37);
+
+      textAlign(LEFT, CENTER);
+      fill(...C.dim);
+      textSize(7);
+      text('GRID 09-A / RANGE 170', 30, 58);
+      text('SECTOR 09', 30, 338);
+      textAlign(RIGHT, CENTER);
+      text('CONTACTS 04', 370, 338);
+    }
+
+    function drawGrid() {
+      // Blueprint grid: quiet, thin, and subordinate to the signal.
+      stroke(...rgba(C.blue, 22));
+      strokeWeight(1);
+      for (let x = 30; x <= 370; x += 28) line(x, 60, x, 330);
+      for (let y = 60; y <= 330; y += 28) line(30, y, 370, y);
+
+      stroke(...rgba(C.line, 125));
+      line(200, 60, 200, 330);
+      line(30, 205, 370, 205);
+
+      const cx = 200, cy = 205;
+      noFill();
+      stroke(...rgba(C.cyan, 42));
+      for (const r of [58, 104, 145]) ellipse(cx, cy, r * 2, r * 2);
+
+      // Radar sweep. The glow is a live-state cue, not general decoration.
+      const a = -HALF_PI + t * .5;
+      push();
+      translate(cx, cy);
+      rotate(a);
+      stroke(...rgba(C.cyan, 35));
+      line(0, 0, 145, 0);
+      stroke(...rgba(C.cyan, 165));
+      line(0, 0, 126, 0);
+      pop();
+
+      stroke(...rgba(C.cyan, 90));
+      line(cx - 7, cy, cx + 7, cy);
+      line(cx, cy - 7, cx, cy + 7);
+    }
+
+    function drawAmbient() {
+      noStroke();
+      for (const p of ambient) {
+        const pulse = .35 + .65 * (0.5 + 0.5 * sin(t * .9 + p.phase));
+        const rgb = p.hue === 'gold' ? C.gold : (p.hue === 'red' ? C.red : C.cyan);
+        fill(...rgba(rgb, 18 + pulse * 24));
+        circle(p.x, p.y, p.r * (1 + pulse * .8));
+      }
+    }
+
+    function drawContact(x, y, rgb, label, pulse = 0) {
+      const s = 5 + sin(t * 2.2 + pulse) * 1.1;
+      push();
+      translate(x, y);
+      rotate(PI / 4);
+      noStroke();
+      fill(...rgba(rgb, 28));
+      rect(-s * 1.55, -s * 1.55, s * 3.1, s * 3.1);
+      stroke(...rgba(rgb, 215));
+      strokeWeight(1.2);
+      fill(...rgba(C.bg, 220));
+      rect(-s / 2, -s / 2, s, s);
+      pop();
+      noStroke();
+      fill(...rgba(rgb, 200));
+      circle(x, y, 2.2);
+      fill(...rgba(C.dim, 170));
+      textSize(6);
+      textAlign(LEFT, CENTER);
+      text(label, x + 9, y);
+    }
+
+    function drawContacts() {
+      // Gold = house, cyan = player, red = hostile, blue = secondary route.
+      drawContact(200, 205, C.gold, 'HOME', 0);
+      drawContact(296, 128, C.red, 'HOSTILE A', 1.1);
+      drawContact(104, 264, C.red, 'HOSTILE B', 2.1);
+      drawContact(302, 274, C.blue, 'ROUTE B', 3.1);
+      noStroke();
+      fill(...rgba(C.cyan, 230));
+      circle(pointerX, pointerY, 4);
+      fill(...rgba(C.cyan, 120));
+      circle(pointerX, pointerY, 10 + sin(t * 2) * 2);
+    }
+
+    function drawPointerReticle() {
+      if (!pointerInside && abs(pointerX - 200) < 1 && abs(pointerY - 205) < 1) return;
+      stroke(...rgba(C.cyan, 125));
+      strokeWeight(1);
+      line(pointerX - 10, pointerY, pointerX - 4, pointerY);
+      line(pointerX + 4, pointerY, pointerX + 10, pointerY);
+      line(pointerX, pointerY - 10, pointerX, pointerY - 4);
+      line(pointerX, pointerY + 4, pointerX, pointerY + 10);
+      noFill();
+      ellipse(pointerX, pointerY, 15 + sin(t * 2) * 2, 15 + sin(t * 2) * 2);
+      noStroke();
+      fill(...rgba(C.cyan, 190));
+      circle(pointerX, pointerY, 2.5);
+    }
+
+    function drawCreatureHead() {
+      const nextX = bodyNodeReady ? bodyNodeX[1] : pointerX;
+      const nextY = bodyNodeReady ? bodyNodeY[1] : pointerY;
+      const dx = pointerX - nextX;
+      const dy = pointerY - nextY;
+      const angle = Math.abs(dx) + Math.abs(dy) > .5 ? atan2(dy, dx) : 0;
+      push();
+      translate(pointerX, pointerY);
+      rotate(angle);
+      stroke(...rgba(C.cyan, 220));
+      strokeWeight(1);
+      fill(...rgba(C.bg, 235));
+      beginShape();
+      vertex(8, 0);
+      vertex(-3, -5);
+      vertex(-5, 0);
+      vertex(-3, 5);
+      endShape(CLOSE);
+      noStroke();
+      fill(...rgba(C.gold, 220));
+      circle(1, -2, 1.6);
+      pop();
+    }
+
+    function drawStatus() {
+      const x = 30, y = 351;
+      stroke(...rgba(C.line, 200));
+      line(x, y, 370, y);
+      noStroke();
+      fill(...rgba(C.green, 210));
+      circle(36, y + 10, 3);
+      fill(...C.muted);
+      textAlign(LEFT, CENTER);
+      textSize(7);
+      textStyle(BOLD);
+      text('SCAN LOCKED / PERIMETER LIVE', 44, y + 10);
+      fill(...C.gold);
+      textAlign(RIGHT, CENTER);
+      text('WAVE 07', 370, y + 10);
+    }
+
+    // Original motion equation, split into a local body pose and a creature rig.
+    function motionPositionInto(y, out) {
+      const k = 5 * Math.cos(y * 9);
+      const e = y - 35;
+      const d = Math.hypot(k, e) / 2.5;
+      const c = d / 3 - t;
+      const structuralY = 7 / d * Math.sin(k * 2) + y / 44 * k * e;
+      const waveY = 89 * Math.sin(c / 2)
+        + d * 3 * Math.sin(t * 9 - d * 2 + Math.sin(t) / (0.6 ** 3));
+      out.x = (79 + k * k + d * 4) * Math.sin(c) + 200;
+      out.y = structuralY + waveY + 200;
+      out.structuralY = structuralY;
+      out.waveY = waveY;
+    }
+
+    function motionPosition(y) {
+      const out = {};
+      motionPositionInto(y, out);
+      return out;
+    }
+
+    function buildPointBuffer() {
+      // The visible head is the y=40 end; y=0 trails behind it.
+      motionPositionInto(40, headPoseScratch);
+      for (let i = 0; i < POINT_COUNT; i++) {
+        const y = i / 254;
+        const bodyU = 1 - Math.min(1, y / 40);
+        motionPositionInto(y, bodyPoseScratch);
+        sampleBodyDisplacementInto(bodyU, displacementScratch);
+        const neutralX = bodyPoseScratch.x;
+        const neutralY = bodyPoseScratch.y;
+        const controlledX = bodyPoseScratch.x + displacementScratch.x;
+        const controlledY = bodyPoseScratch.y + displacementScratch.y;
+        const renderX = lerp(neutralX, controlledX, controlBlend);
+        const renderY = lerp(neutralY, controlledY, controlBlend);
+        pointBufferX[i] = renderX;
+        pointBufferY[i] = renderY;
+      }
+    }
+
+    function drawPointBatch(count) {
+      beginShape(POINTS);
+      for (let i = 0; i < count; i++) vertex(pointBufferX[i], pointBufferY[i]);
+      endShape();
+    }
+
+    function pointMotion(y) {
+      const bodyU = 1 - constrain(y / 40, 0, 1);
+      const headPose = motionPosition(40);
+      const bodyPose = motionPosition(y);
+      const displacement = sampleBodyDisplacement(bodyU);
+      const neutralX = bodyPose.x;
+      const neutralY = bodyPose.y;
+      const controlledX = bodyPose.x + displacement.x;
+      const controlledY = bodyPose.y + displacement.y;
+      point(
+        lerp(neutralX, controlledX, controlBlend),
+        lerp(neutralY, controlledY, controlBlend)
+      );
+    }
+
+    function addLightPixel(x, y, r, g, b, alpha) {
+      const px = Math.round(x);
+      const py = Math.round(y);
+      if (px < 0 || px >= W || py < 0 || py >= W) return;
+      const index = (py * W + px) * 4;
+      const amount = alpha / 255;
+      pixels[index] = Math.min(255, pixels[index] + r * amount);
+      pixels[index + 1] = Math.min(255, pixels[index + 1] + g * amount);
+      pixels[index + 2] = Math.min(255, pixels[index + 2] + b * amount);
+      pixels[index + 3] = 255;
+    }
+
+    function drawMotion(offsetX = 0, offsetY = 0) {
+      loadPixels();
+
+      // Low-res light buffer: cheap soft bloom without canvas shadowBlur.
+      for (let i = 0; i < POINT_COUNT; i += 3) {
+        const x = Math.round(pointBufferX[i] + offsetX);
+        const y = Math.round(pointBufferY[i] + offsetY);
+        addLightPixel(x, y, 70, 190, 235, 30);
+        addLightPixel(x - 1, y, 55, 170, 230, 18);
+        addLightPixel(x + 1, y, 55, 170, 230, 18);
+        addLightPixel(x, y - 1, 55, 170, 230, 18);
+        addLightPixel(x, y + 1, 55, 170, 230, 18);
+      }
+
+      // Crisp core keeps the original point-field texture readable.
+      for (let i = 0; i < POINT_COUNT; i++) {
+        const alpha = i % 9 === 0 ? 185 : 112;
+        addLightPixel(pointBufferX[i] + offsetX, pointBufferY[i] + offsetY,
+          196, 239, 255, alpha);
+      }
+      updatePixels();
+    }
+
+    function drawBottomSpikes() {
+      const baseY = SPIKE_BASE_Y;
+      stroke(...C.white);
+      strokeWeight(1);
+      line(0, baseY, W, baseY);
+      for (let i = 0; i < SPIKE_COUNT; i++) {
+        const centerX = SPIKE_SPACING * (i + .5);
+        noStroke();
+        fill(...C.white);
+        triangle(
+          centerX - SPIKE_HALF_WIDTH, baseY,
+          centerX, SPIKE_TIP_Y,
+          centerX + SPIKE_HALF_WIDTH, baseY
+        );
+        stroke(...C.white);
+        strokeWeight(.8);
+        line(centerX - SPIKE_HALF_WIDTH, baseY, centerX, SPIKE_TIP_Y);
+        line(centerX, SPIKE_TIP_Y, centerX + SPIKE_HALF_WIDTH, baseY);
+      }
+    }
+
+    function spikeContactAt(x, y) {
+      if (y < SPIKE_TIP_Y - 1 || y > SPIKE_BASE_Y + 1) return null;
+      const depth = constrain(
+        (y - SPIKE_TIP_Y) / (SPIKE_BASE_Y - SPIKE_TIP_Y),
+        0,
+        1
+      );
+      const halfWidth = Math.max(1, depth * SPIKE_HALF_WIDTH);
+      const centerIndex = constrain(
+        Math.round((x - SPIKE_SPACING * .5) / SPIKE_SPACING),
+        0,
+        SPIKE_COUNT - 1
+      );
+      for (let offset = -1; offset <= 1; offset++) {
+        const index = centerIndex + offset;
+        if (index < 0 || index >= SPIKE_COUNT) continue;
+        const centerX = SPIKE_SPACING * (index + .5);
+        if (Math.abs(x - centerX) <= halfWidth + 1) {
+          return { x, y, index };
+        }
+      }
+      return null;
+    }
+
+    function withStainContext(ctx, paint) {
+      if (!ctx) return;
+      const previous = activeStainCtx;
+      activeStainCtx = ctx;
+      try {
+        paint();
+      } finally {
+        activeStainCtx = previous;
+      }
+    }
+
+    function clipExteriorSurface(normalX, normalY) {
+      const m = STAIN_MARGIN;
+      activeStainCtx.beginPath();
+      if (Math.abs(normalX) > .5) {
+        activeStainCtx.rect(normalX > 0 ? 0 : m + W, m, m, W);
+      }
+      if (Math.abs(normalY) > .5) {
+        activeStainCtx.rect(m, normalY > 0 ? 0 : m + W, W, m);
+      }
+      activeStainCtx.clip();
+    }
+
+    function stainWorld(wx, wy, normalX, normalY, power) {
+      const length = Math.hypot(normalX, normalY) || 1;
+      const outwardX = -normalX / length;
+      const outwardY = -normalY / length;
+      const depth = 4 + power * 2.2;
+      const exteriorX = constrain(wx + outwardX * depth, -STAIN_MARGIN + 2, W + STAIN_MARGIN - 2);
+      const exteriorY = constrain(wy + outwardY * depth, -STAIN_MARGIN + 2, W + STAIN_MARGIN - 2);
+      withStainContext(stainCtx, () => {
+        activeStainCtx.save();
+        clipExteriorSurface(normalX, normalY);
+        paintSplatter(exteriorX, exteriorY, outwardX, outwardY, power);
+        activeStainCtx.restore();
+      });
+    }
+
+    // Painted once onto the persistent overlay: irregular splotch + directional
+    // spray + satellite droplets + gravity drip, so it reads like a real stain
+    // instead of a clipped ellipse.
+    function paintSplatter(wx, wy, tailX, tailY, power = 1) {
+      const px = wx + STAIN_MARGIN;
+      const py = wy + STAIN_MARGIN;
+      const angle = Math.atan2(tailY, tailX);
+      const coreR = 2.4 + power * 3.2;
+
+      paintBlob(px, py, coreR * 1.5, STAIN_STYLE.halo);
+      paintBlob(px, py, coreR, STAIN_STYLE.body);
+      paintBlob(px + random(-.9, .9), py + random(-.9, .9), coreR * .58, STAIN_STYLE.core);
+
+      const streaks = 3 + Math.floor(power * 4 + random(2));
+      for (let i = 0; i < streaks; i++) {
+        paintStreak(px, py, angle + random(-.7, .7),
+          random(3, 7) + power * random(3, 9), random(.8, 2.1), STAIN_STYLE.body);
+      }
+
+      const satellites = 5 + Math.floor(random(4) + power * 7);
+      for (let i = 0; i < satellites; i++) {
+        const a = angle + random(-.95, .95);
+        const dist = coreR + Math.pow(Math.random(), 1.7) * (9 + power * 24);
+        const reach = 16 + power * 32;
+        const r = Math.max(.35, 1.8 * (1 - dist / reach) * random(.45, 1.2));
+        activeStainCtx.fillStyle = Math.random() < .3 ? STAIN_STYLE.core : STAIN_STYLE.body;
+        activeStainCtx.beginPath();
+        activeStainCtx.ellipse(
+          px + Math.cos(a) * dist, py + Math.sin(a) * dist,
+          r * (1.15 + Math.random() * .7), r, a, 0, TWO_PI
+        );
+        activeStainCtx.fill();
+      }
+
+      if (Math.random() < .85) {
+        const dripCount = 1 + (Math.random() < power * .45 ? 1 : 0);
+        for (let i = 0; i < dripCount; i++) {
+          paintDrip(px + random(-coreR * .6, coreR * .6), py + random(-1, 2),
+            random(5, 13) + power * 9, random(.8, 1.6));
+        }
+      }
+
+      activeStainCtx.fillStyle = STAIN_STYLE.hot;
+      activeStainCtx.beginPath();
+      activeStainCtx.arc(px + random(-1, 1), py + random(-1, 1), coreR * .2 + .3, 0, TWO_PI);
+      activeStainCtx.fill();
+    }
+
+    function paintBlob(px, py, r, style) {
+      activeStainCtx.fillStyle = style;
+      activeStainCtx.beginPath();
+      const teeth = 11;
+      const startAngle = Math.random() * TWO_PI;
+      for (let i = 0; i <= teeth; i++) {
+        const a = startAngle + (i / teeth) * TWO_PI;
+        const rr = r * random(.72, 1.32);
+        const x = px + Math.cos(a) * rr;
+        const y = py + Math.sin(a) * rr;
+        if (i === 0) activeStainCtx.moveTo(x, y);
+        else activeStainCtx.lineTo(x, y);
+      }
+      activeStainCtx.closePath();
+      activeStainCtx.fill();
+    }
+
+    function paintStreak(px, py, angle, len, width, style) {
+      activeStainCtx.strokeStyle = style;
+      activeStainCtx.lineWidth = width;
+      activeStainCtx.lineCap = 'round';
+      const bend = random(-.45, .45) * len;
+      activeStainCtx.beginPath();
+      activeStainCtx.moveTo(px, py);
+      activeStainCtx.quadraticCurveTo(
+        px + Math.cos(angle) * len * .5 - Math.sin(angle) * bend,
+        py + Math.sin(angle) * len * .5 + Math.cos(angle) * bend,
+        px + Math.cos(angle) * len,
+        py + Math.sin(angle) * len
+      );
+      activeStainCtx.stroke();
+    }
+
+    function paintDrip(px, py, len, width) {
+      activeStainCtx.strokeStyle = 'rgba(112,9,19,.8)';
+      activeStainCtx.lineCap = 'round';
+      activeStainCtx.lineWidth = width;
+      activeStainCtx.beginPath();
+      activeStainCtx.moveTo(px, py);
+      activeStainCtx.lineTo(px + random(-1.4, 1.4), py + len);
+      activeStainCtx.stroke();
+      activeStainCtx.fillStyle = 'rgba(146,15,27,.92)';
+      activeStainCtx.beginPath();
+      activeStainCtx.arc(px, py + len, width * .95, 0, TWO_PI);
+      activeStainCtx.fill();
+    }
+
+    function paintSpikeStain(wx, wy, power) {
+      const hit = spikeContactAt(wx, wy);
+      if (!hit) return;
+      const centerX = STAIN_MARGIN + SPIKE_SPACING * (hit.index + .5);
+      const baseY = STAIN_MARGIN + SPIKE_BASE_Y;
+      const tipY = STAIN_MARGIN + SPIKE_TIP_Y;
+      withStainContext(spikeStainCtx, () => {
+        activeStainCtx.save();
+        activeStainCtx.beginPath();
+        activeStainCtx.moveTo(centerX - SPIKE_HALF_WIDTH, baseY);
+        activeStainCtx.lineTo(centerX, tipY);
+        activeStainCtx.lineTo(centerX + SPIKE_HALF_WIDTH, baseY);
+        activeStainCtx.closePath();
+        activeStainCtx.clip();
+        paintSplatter(wx, constrain(wy, SPIKE_TIP_Y, SPIKE_BASE_Y), 0, -1, power);
+        activeStainCtx.restore();
+      });
+    }
+
+    function spawnSpikeBlood(x, y, velocityX = 0, velocityY = 0) {
+      const power = random(.45, .85);
+      playSlimyContactSound('spike', power + Math.hypot(velocityX, velocityY) * .025);
+      paintSpikeStain(x, y, power);
+      spawnBloodSplash(x, y - 1, 0, -1, power, 5 + Math.floor(power * 5), velocityX, velocityY);
+    }
+
+    function spawnBloodDrop(x, y, velocityX, velocityY, radius = random(.7, 2.1)) {
+      if (bloodDrops.length >= MAX_BLOOD_DROPS) bloodDrops.shift();
+      const life = random(.45, .85);
+      bloodDrops.push({
+        x,
+        y,
+        vx: velocityX,
+        vy: velocityY,
+        radius,
+        life,
+        maxLife: life,
+      });
+    }
+
+    function spawnBloodSplash(x, y, directionX, directionY, power, count,
+      inheritedX = 0, inheritedY = 0) {
+      playBloodSplashSound(power, count);
+      const base = Math.atan2(directionY, directionX);
+      for (let i = 0; i < count; i++) {
+        const angle = base + random(-.72, .72);
+        const speed = random(1.2, 4.4) * (.65 + power * .5);
+        spawnBloodDrop(
+          x,
+          y,
+          Math.cos(angle) * speed + inheritedX * .035,
+          Math.sin(angle) * speed + inheritedY * .035,
+          random(.65, 2.2) * (.8 + power * .18)
+        );
+      }
+    }
+
+    function updateBloodDrops() {
+      for (let i = bloodDrops.length - 1; i >= 0; i--) {
+        const drop = bloodDrops[i];
+        drop.vy += .14;
+        drop.vx *= .982;
+        drop.vy *= .996;
+        drop.life -= .018;
+        const speed = Math.hypot(drop.vx, drop.vy);
+        const steps = Math.max(1, Math.ceil(speed / 2));
+        let landed = false;
+        for (let step = 1; step <= steps && !landed; step++) {
+          const f = step / steps;
+          const nextX = drop.x + drop.vx * f;
+          const nextY = drop.y + drop.vy * f;
+          if (nextY > SPIKE_TIP_Y - 1 && spikeContactAt(nextX, nextY)) {
+            paintSpikeStain(nextX, nextY, constrain(drop.radius * .3 + speed * .06, .35, 1.2));
+            landed = true;
+            break;
+          }
+          if (nextX < .5 || nextX > W - .5 || nextY < .5 || nextY > W - .5) {
+            const hitX = constrain(nextX, 0, W);
+            const hitY = constrain(nextY, 0, W);
+            const normalX = nextX < .5 ? 1 : (nextX > W - .5 ? -1 : 0);
+            const normalY = nextY < .5 ? 1 : (nextY > W - .5 ? -1 : 0);
+            stainWorld(hitX, hitY, normalX, normalY,
+              constrain(drop.radius * .25 + speed * .06, .35, 1.2));
+            landed = true;
+          }
+        }
+        if (landed || drop.life <= 0) {
+          bloodDrops.splice(i, 1);
+        } else {
+          drop.x += drop.vx;
+          drop.y += drop.vy;
+        }
+      }
+    }
+
+    function drawBloodDrops() {
+      for (const drop of bloodDrops) {
+        const fade = constrain(drop.life / drop.maxLife, 0, 1);
+        const speed = Math.hypot(drop.vx, drop.vy);
+        if (speed > 1.3) {
+          stroke(...rgba(C.blood, fade * 170));
+          strokeWeight(drop.radius * 1.15);
+          line(drop.x, drop.y, drop.x - drop.vx * 1.15, drop.y - drop.vy * 1.15);
+        }
+        noStroke();
+        fill(...rgba(C.bloodDark, fade * 210));
+        circle(drop.x, drop.y, drop.radius * 2.1);
+        fill(...rgba(C.bloodHot, fade * 220));
+        circle(drop.x, drop.y, drop.radius * .95);
+      }
+    }
+    function checkSpikeScrapes() {
+      if (!controlHeld || controlBlend < .7) {
+        spikeBufferReady = false;
+        return;
+      }
+      const now = millis();
+      const hits = [];
+      for (let i = 0; i < POINT_COUNT; i += 4) {
+        const startX = spikeBufferReady ? previousPointBufferX[i] : pointBufferX[i];
+        const startY = spikeBufferReady ? previousPointBufferY[i] : pointBufferY[i];
+        const endX = pointBufferX[i];
+        const endY = pointBufferY[i];
+        const distance = Math.hypot(endX - startX, endY - startY);
+        const steps = Math.max(1, Math.ceil(distance / 4));
+        let hit = null;
+        for (let step = 0; step <= steps; step++) {
+          const f = step / steps;
+          hit = spikeContactAt(
+            startX + (endX - startX) * f,
+            startY + (endY - startY) * f
+          );
+          if (hit) break;
+        }
+        if (!hit) continue;
+        const duplicate = hits.some((entry) => entry.index === hit.index
+          && Math.hypot(entry.x - hit.x, entry.y - hit.y) < 12);
+        if (!duplicate) hits.push(hit);
+        if (hits.length >= 10) break;
+      }
+
+      if (bloodResetLock) {
+        if (hits.length === 0) bloodResetLock = false;
+        return;
+      }
+      for (const hit of hits) {
+        if (now - spikeLastBleed[hit.index] < SPIKE_BLEED_COOLDOWN) continue;
+        spikeLastBleed[hit.index] = now;
+        spawnSpikeBlood(hit.x, hit.y, pointerVelocityX, pointerVelocityY);
+      }
+    }
+
+    function spawnBorderImpact(x, y, normalX, normalY, impactSpeed = 18) {
+      const now = millis();
+      const hardness = constrain(impactSpeed / 42, .45, 2.4);
+      if (now - lastBorderImpact < 90 && hardness < 1.05) return;
+      lastBorderImpact = now;
+      playWallImpactSound(impactSpeed);
+      playSlimyContactSound('wall', hardness);
+      stainWorld(x, y, normalX, normalY, .75 + hardness * .5);
+      spawnBloodSplash(
+        x + normalX * 1.2,
+        y + normalY * 1.2,
+        normalX,
+        normalY,
+        hardness,
+        Math.min(22, 8 + Math.round(hardness * 8)),
+        pointerVelocityX,
+        pointerVelocityY
+      );
+      screenShake = Math.max(screenShake, 7.5 + hardness * 6.4);
+      impactPunchX = normalX * (2.5 + hardness * 3.8);
+      impactPunchY = normalY * (2.5 + hardness * 3.8);
+      impactFlash = Math.max(impactFlash, .7 + hardness * .18);
+      impactBursts.push({
+        x,
+        y,
+        radius: 2,
+        growth: 3.2 + hardness * 2.6,
+        life: 1,
+      });
+
+      const normalAngle = atan2(normalY, normalX);
+      const sparkCount = Math.min(36, Math.round(12 + hardness * 10));
+      for (let i = 0; i < sparkCount; i++) {
+        const angle = normalAngle + random(-.82, .82);
+        const speed = random(1.5, 5.2) * (.8 + hardness * .6);
+        const life = random(.2, .48);
+        impactSparks.push({
+          x, y,
+          vx: cos(angle) * speed,
+          vy: sin(angle) * speed,
+          life,
+          maxLife: life,
+        });
+      }
+    }
+
+    function resolveBorderCollision(incomingX, incomingY) {
+      let normalX = 0;
+      let normalY = 0;
+      if (pointerX < EDGE_MARGIN && incomingX < 0) normalX += 1;
+      if (pointerX > W - EDGE_MARGIN && incomingX > 0) normalX -= 1;
+      if (pointerY < EDGE_MARGIN && incomingY < 0) normalY += 1;
+      if (pointerY > W - EDGE_MARGIN && incomingY > 0) normalY -= 1;
+      if (normalX === 0 && normalY === 0) return null;
+
+      const length = Math.hypot(normalX, normalY) || 1;
+      normalX /= length;
+      normalY /= length;
+      pointerX = constrain(pointerX, EDGE_MARGIN, W - EDGE_MARGIN);
+      pointerY = constrain(pointerY, EDGE_MARGIN, W - EDGE_MARGIN);
+      const outwardSpeed = Math.max(0, -(incomingX * normalX + incomingY * normalY));
+      return {
+        x: pointerX,
+        y: pointerY,
+        normalX,
+        normalY,
+        speed: outwardSpeed,
+      };
+    }
+
+    function updateEffects() {
+      for (let i = impactSparks.length - 1; i >= 0; i--) {
+        const p = impactSparks[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx *= .92;
+        p.vy *= .92;
+        p.life -= .04;
+        if (p.life <= 0) impactSparks.splice(i, 1);
+      }
+      for (let i = impactBursts.length - 1; i >= 0; i--) {
+        const b = impactBursts[i];
+        b.radius += b.growth;
+        b.life -= .055;
+        if (b.life <= 0) impactBursts.splice(i, 1);
+      }
+      impactPunchX *= .72;
+      impactPunchY *= .72;
+      impactFlash *= .74;
+      screenShake *= .84;
+      if (screenShake < .08) screenShake = 0;
+    }
+
+    function drawEffects() {
+      noFill();
+      for (const b of impactBursts) {
+        stroke(...rgba(C.bloodHot, b.life * 190));
+        strokeWeight(1.2);
+        circle(b.x, b.y, b.radius * 2);
+        stroke(...rgba(C.blood, b.life * 110));
+        circle(b.x, b.y, b.radius * 3.2);
+        stroke(...rgba(C.text, b.life * impactFlash * 220));
+        strokeWeight(1.8);
+        circle(b.x, b.y, Math.max(3, b.radius * .72));
+      }
+
+      for (const p of impactSparks) {
+        const fade = p.life / p.maxLife;
+        stroke(...rgba(C.text, fade * 230));
+        strokeWeight(.7);
+        line(p.x, p.y, p.x - p.vx * 1.8, p.y - p.vy * 1.8);
+      }
+    }
+
+    function draw(drawTime) {
+      if (paused) return;
+      updatePointer();
+      updateEffects();
+      updateBloodDrops();
+      updateBodyPhysics();
+      buildPointBuffer();
+      checkSpikeScrapes();
+
+      const jitterX = screenShake > 0 ? random(-screenShake, screenShake) : 0;
+      const jitterY = screenShake > 0 ? random(-screenShake, screenShake) : 0;
+      sceneShakeX = impactPunchX + jitterX;
+      sceneShakeY = impactPunchY + jitterY;
+      // Wall blood stays fixed; spike blood follows the shaking spike layer.
+      applySceneShakeToOverlay(sceneShakeX, sceneShakeY);
+
+      background(...C.bg);
+      drawMotion(sceneShakeX, sceneShakeY);
+      push();
+      translate(sceneShakeX, sceneShakeY);
+      drawBottomSpikes();
+      drawBloodDrops();
+      if (controlBlend > .015) drawCreatureHead();
+      drawEffects();
+      pop();
+      previousPointBufferX.set(pointBufferX);
+      previousPointBufferY.set(pointBufferY);
+      spikeBufferReady = true;
+      t += PI / 240;
+    }
+
+
+    function handleGlobalPointerMove(event) {
+      if (!controlHeld || !canvasElement) return;
+      const rect = canvasElement.getBoundingClientRect();
+      const scaleX = W / rect.width;
+      const scaleY = W / rect.height;
+      pointerTargetX = (event.clientX - rect.left) * scaleX;
+      pointerTargetY = (event.clientY - rect.top) * scaleY;
+      pointerInside = pointerTargetX >= 0 && pointerTargetX <= W
+        && pointerTargetY >= 0 && pointerTargetY <= W;
+    }
+
+    function updatePointerTarget() {
+      if (controlHeld && mouseX >= 0 && mouseX <= width && mouseY >= 0 && mouseY <= height) {
+        pointerTargetX = mouseX;
+        pointerTargetY = mouseY;
+        pointerInside = true;
+      }
+    }
+
+    function mousePressed() {
+      if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) return;
+      ensureAudio();
+      controlHeld = !controlHeld;
+      pointerInside = controlHeld;
+      if (controlHeld) {
+        pointerTargetX = constrain(mouseX, EDGE_MARGIN, W - EDGE_MARGIN);
+        pointerTargetY = constrain(mouseY, EDGE_MARGIN, W - EDGE_MARGIN);
+        pointerX = pointerTargetX;
+        pointerY = pointerTargetY;
+        previousTargetX = pointerTargetX;
+        previousTargetY = pointerTargetY;
+        headVelocityX = 0;
+        headVelocityY = 0;
+        borderContact = false;
+        spikeBufferReady = false;
+        seedBodyPhysics();
+        controlBlend = 1;
+        movementEnergy = 0;
+      }
+    }
+
+    function mouseMoved() { updatePointerTarget(); }
+    function mouseDragged() { updatePointerTarget(); }
+    function mouseOut() {
+      pointerInside = false;
+    }
+
+    function keyPressed() {
+      if (key === ' ') paused = !paused;
+      if (key === 'r' || key === 'R') {
+        t = 0;
+        paused = false;
+        if (stainCtx) stainCtx.clearRect(0, 0, OVERLAY_SIZE, OVERLAY_SIZE);
+        if (spikeStainCtx) spikeStainCtx.clearRect(0, 0, OVERLAY_SIZE, OVERLAY_SIZE);
+        bloodDrops.length = 0;
+        impactSparks.length = 0;
+        impactBursts.length = 0;
+        spikeLastBleed.fill(-Infinity);
+        lastBorderImpact = -Infinity;
+        lastWallImpactSound = -Infinity;
+        lastBloodSplashSound = -Infinity;
+        lastSlimyWallSound = -Infinity;
+        lastSlimySpikeSound = -Infinity;
+        lastSlimyAudioKind = '';
+        screenShake = 0;
+        sceneShakeX = 0;
+        sceneShakeY = 0;
+        applySceneShakeToOverlay(0, 0);
+        impactPunchX = 0;
+        impactPunchY = 0;
+        impactFlash = 0;
+        bloodResetLock = true;
+      }
+      if (key === 's' || key === 'S') saveCanvas('zombie-defense-point-motion', 'png');
+    }
+  </script>
+</body>
+</html>
